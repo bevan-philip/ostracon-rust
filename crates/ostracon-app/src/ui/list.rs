@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::mem;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,8 +18,9 @@ use ostracon_core::TaskId;
 use ostracon_core::tree::TaskRow;
 
 use super::actions::{Complete, Delete, Edit, NewSubtask, OpenOverview, shortcut};
+use super::motion::{self, GLIDE, HOLD, task_key};
 use super::theme::{self, CHECKBOX, INDENT, META_TEXT, Palette, TASK_TEXT};
-use super::workspace::{DraggedTasks, DropHover, Workspace};
+use super::workspace::{DraggedTasks, DropHover, Ghost, Workspace};
 use crate::format;
 use crate::state::{AppState, DropTarget, ListItem, View};
 
@@ -109,23 +110,42 @@ impl Workspace {
         let drop = self.drop_target(cx);
         let today = self.state.view == View::Today;
         self.descriptions.get_mut().start_frame();
+        self.motion.show(self.state.view);
+        let instant = Instant::now();
+        let state = &self.state;
+        self.ghosts
+            .retain(|g| !g.is_over(instant) && !state.is_in_list(g.row.id()));
+        let ghosts: Vec<AnyElement> = self
+            .ghosts
+            .iter()
+            .map(|g| self.render_ghost(g, &now, &palette, cx))
+            .collect();
 
         // Open tasks, with "Add task" after them, then completed ones, as in Todoist. Today puts the overdue
         // ones first, and when there are any, heads both sections.
         let mut rows = Vec::new();
         if !items.overdue.is_empty() {
-            rows.push(section_heading(&palette, "Overdue".into()).into_any_element());
-            rows.extend(self.render_items(items.overdue, drop, &now, &palette, cx));
             rows.push(
-                section_heading(
-                    &palette,
-                    format!(
-                        "{} · Today · {}",
-                        now.strftime("%-d %b"),
-                        now.strftime("%A")
-                    ),
-                )
-                .into_any_element(),
+                self.motion
+                    .slide(
+                        "overdue-heading",
+                        section_heading(&palette, "Overdue".into()),
+                    )
+                    .into_any_element(),
+            );
+            rows.extend(self.render_items(items.overdue, drop, &now, &palette, cx));
+            let heading = section_heading(
+                &palette,
+                format!(
+                    "{} · Today · {}",
+                    now.strftime("%-d %b"),
+                    now.strftime("%A")
+                ),
+            );
+            rows.push(
+                self.motion
+                    .slide("today-heading", heading)
+                    .into_any_element(),
             );
         }
         rows.extend(self.render_items(items.outline, drop, &now, &palette, cx));
@@ -138,33 +158,70 @@ impl Workspace {
             );
         }
         if !self.state.composer.is_in_list() {
-            rows.push(
-                div()
-                    .id("add-task")
-                    .on_drag_move(cx.listener(
-                        move |this, event: &DragMoveEvent<DraggedTasks>, _, cx| {
-                            this.hover_gap(event, outline_len, cx)
-                        },
-                    ))
-                    .flex()
-                    .items_center()
-                    .gap_2p5()
-                    .pl(px(GUTTER))
-                    .py_2()
-                    .cursor_pointer()
-                    .text_size(px(TASK_TEXT))
-                    .text_color(palette.muted)
-                    .hover(|d| d.text_color(palette.accent))
-                    .child(Icon::new(Lucide::Plus).small().text_color(palette.accent))
-                    .child("Add task")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.act(window, cx, |s| s.start_adding())
-                    }))
-                    .into_any_element(),
-            );
+            let add = div()
+                .id("add-task")
+                .on_drag_move(cx.listener(
+                    move |this, event: &DragMoveEvent<DraggedTasks>, _, cx| {
+                        this.hover_gap(event, outline_len, cx)
+                    },
+                ))
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .pl(px(GUTTER))
+                .py_2()
+                .cursor_pointer()
+                .text_size(px(TASK_TEXT))
+                .text_color(palette.muted)
+                .hover(|d| d.text_color(palette.accent))
+                .child(Icon::new(Lucide::Plus).small().text_color(palette.accent))
+                .child("Add task")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.act(window, cx, |s| s.start_adding())
+                }));
+            rows.push(self.motion.slide("add-task", add).into_any_element());
         }
         rows.extend(self.render_items(items.completed, drop, &now, &palette, cx));
+
+        let column = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .max_w(px(MAX_WIDTH))
+            .mx_auto()
+            .w_full()
+            .px_6()
+            .pt(px(44.))
+            .pb(px(120.))
+            .child(self.render_header(&palette, show_completed, cx))
+            .children(self.render_banners(&palette, cx))
+            // Before the rows, so the rows rising into a ghost's place draw over it.
+            .children(ghosts)
+            .children(rows)
+            .when(empty, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1()
+                        .mt(px(80.))
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .text_color(palette.text)
+                                .child("All clear"),
+                        )
+                        .child(div().text_size(px(13.5)).text_color(palette.muted).child(
+                            if today {
+                                "Nothing is due today. Press A or Q to add a task for today."
+                            } else {
+                                "Press A or Q to add a task. Try \"Pay rent tomorrow 9am #Home\"."
+                            },
+                        )),
+                )
+            });
 
         div()
             .flex()
@@ -207,41 +264,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .track_scroll(&self.list_scroll)
                     .test_support()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .max_w(px(MAX_WIDTH))
-                            .mx_auto()
-                            .w_full()
-                            .px_6()
-                            .pt(px(44.))
-                            .pb(px(120.))
-                            .child(self.render_header(&palette, show_completed, cx))
-                            .children(self.render_banners(&palette, cx))
-                            .children(rows)
-                            .when(empty, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap_1()
-                                        .mt(px(80.))
-                                        .child(div().text_size(px(16.)).text_color(palette.text).child("All clear"))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.5))
-                                                .text_color(palette.muted)
-                                                .child(if today {
-                                                    "Nothing is due today. Press A or Q to add a task for today."
-                                                } else {
-                                                    "Press A or Q to add a task. Try \"Pay rent tomorrow 9am #Home\"."
-                                                }),
-                                        ),
-                                )
-                            }),
-                    ),
+                    .child(self.motion.scope(column)),
             )
     }
 
@@ -257,9 +280,14 @@ impl Workspace {
         items
             .into_iter()
             .filter_map(|item| match item {
-                ListItem::Task { row, index } => {
-                    Some(self.render_row(&row, index, drop, now, palette, cx))
-                }
+                ListItem::Task { row, index } => Some(
+                    self.motion
+                        .slide(
+                            task_key(row.id()),
+                            self.render_row(&row, index, drop, now, palette, false, cx),
+                        )
+                        .into_any_element(),
+                ),
                 ListItem::Composer { depth, .. } => self.composer.as_ref().map(|composer| {
                     div()
                         .id("list-composer")
@@ -435,6 +463,40 @@ impl Workspace {
         banners
     }
 
+    /// A row that has left the list, where it was, closing up after a moment while it fades. It takes no
+    /// clicks, and tests don't see it.
+    fn render_ghost(
+        &self,
+        ghost: &Ghost,
+        now: &ZonedDateTime,
+        palette: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bounds = ghost.bounds;
+        let height = bounds.size.height;
+        let hold = HOLD.as_secs_f32() / (HOLD + GLIDE).as_secs_f32();
+        div()
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(height)
+            .overflow_hidden()
+            .child(self.render_row(&ghost.row, 0, None, now, palette, true, cx))
+            .child(div().absolute().size_full().top_0().left_0().occlude())
+            .with_animation(
+                ("ghost", ghost.serial),
+                Animation::new(HOLD + GLIDE),
+                move |ghost, delta| {
+                    // The rows below wait out the hold too, then glide up in step with its bottom edge.
+                    let closed = motion::ease((delta - hold) / (1. - hold));
+                    ghost.h(height * (1. - closed)).opacity(1. - closed)
+                },
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
         row: &TaskRow,
@@ -442,6 +504,7 @@ impl Workspace {
         drop: Option<DropTarget>,
         now: &ZonedDateTime,
         palette: &Palette,
+        ghost: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let task = &row.task;
@@ -711,6 +774,9 @@ impl Workspace {
             );
 
         // The menu lives on a wrapper so the row itself can be registered for UI tests.
+        if ghost {
+            return row.into_any_element();
+        }
         div()
             .id(("task-menu", id.0 as usize))
             .child(row.test_support())

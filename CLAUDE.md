@@ -12,8 +12,9 @@ unclear, do what Todoist does. README.md covers usage.
 - `ostracon-cli` (binary `ostracon`), `ostracon-mcp`: thin layers over `ostracon_core::tools`.
 - `ostracon-app`: `state.rs` is the UI state model with no GPUI, tested in `tests/state.rs`. `ui/` holds the
   GPUI views; `ui/workspace.rs` owns the `AppState` and `sync()` makes the views match it after every change.
-  `platform/` is the only macOS-specific code (notifications); keep it that way, and look for a
-  cross-platform route before adding to it.
+  `ui/motion.rs` animates the list: rows glide to new places by themselves, and `Workspace::act` leaves a
+  ghost where a row departed. `platform/` is the only macOS-specific code (notifications); keep it that way,
+  and look for a cross-platform route before adding to it.
 
 ## Rules
 
@@ -34,6 +35,7 @@ unclear, do what Todoist does. README.md covers usage.
 - Bare identifiers in key-binding predicates match only the innermost context, but `!X` checks the whole
   stack: list shortcuts use `TaskList && !QuickAdd && !Input` so plain keys don't fire while typing.
 - Render helpers that return `impl IntoElement` need `+ use<>` or they borrow `self` and `cx`.
+- `use gpui_kit::*;` brings gpui's `test` macro, which shadows `#[test]`: unit tests import by name.
 - Use `gpui_kit::assets::AllAssets`; `Assets` only has gpui-component's default icons.
 - The macOS notification centre aborts outside an app bundle; `Notifier::new` returns `None` there.
 - Inside the app bundle the CLI is `ostracon-cli`: the disk is case-insensitive, so `ostracon` would

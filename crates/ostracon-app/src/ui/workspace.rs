@@ -4,22 +4,24 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use ostracon_core::quickadd::Draft;
 use ostracon_core::settings::{Appearance, Scheme};
+use ostracon_core::tree::TaskRow;
 use ostracon_core::{ProjectColor, TaskId};
 
 use super::actions::*;
 use super::composer::{ComposerEvent, ComposerSeed, ComposerView};
 use super::list::DescriptionViews;
+use super::motion::Motion;
 use super::overlays::{DESCRIPTION_LINE, DESCRIPTION_MAX_ROWS, DESCRIPTION_PAD_Y};
 use super::pickers::{DatePicker, PickerEvent, ReminderEditor};
 use super::quick_add::{QuickAddEvent, QuickAddInput};
 use crate::platform::{NotificationResponse, Notifier, Permission};
-use crate::state::{AppState, Composer, Dialog};
+use crate::state::{AppState, Composer, Dialog, View};
 
 /// Tasks being dragged within the list or onto a project in the sidebar.
 #[derive(Clone)]
@@ -52,6 +54,23 @@ pub struct DropHover {
     pub ids: Vec<TaskId>,
     pub gap: usize,
     pub depth: isize,
+}
+
+/// A row that has left the list, drawn closing up where it was. It shows the task as it is now, so a completed
+/// one shows its tick.
+pub struct Ghost {
+    pub row: TaskRow,
+    /// Where it was, relative to the list.
+    pub bounds: Bounds<Pixels>,
+    pub start: Instant,
+    /// Tells this ghost from an earlier one of the same task.
+    pub serial: usize,
+}
+
+impl Ghost {
+    pub fn is_over(&self, now: Instant) -> bool {
+        now >= self.start + super::motion::HOLD + super::motion::GLIDE
+    }
 }
 
 /// The open task overview's inputs.
@@ -126,6 +145,9 @@ pub struct Workspace {
     pub descriptions: RefCell<DescriptionViews>,
     /// The same for the overview's sub-task rows, which are narrower than their rows in the list.
     pub subtask_descriptions: RefCell<DescriptionViews>,
+    pub motion: Motion,
+    pub ghosts: Vec<Ghost>,
+    next_ghost: usize,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -158,6 +180,9 @@ impl Workspace {
             sidebar_scroll: ScrollHandle::new(),
             descriptions: RefCell::default(),
             subtask_descriptions: RefCell::default(),
+            motion: Motion::default(),
+            ghosts: Vec::new(),
+            next_ghost: 0,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -690,8 +715,37 @@ impl Workspace {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut AppState),
     ) {
+        let (view, before) = (self.state.view, self.state.rows().to_vec());
         change(&mut self.state);
+        self.close_up(view, &before, cx);
         self.sync(window, cx);
+    }
+
+    /// Leaves a ghost where each row that `change` took out of the list was, and holds the rows below it while
+    /// it shows what happened.
+    fn close_up(&mut self, view: View, before: &[TaskRow], cx: &App) {
+        if cx.reduce_motion() {
+            return;
+        }
+        let start = Instant::now();
+        let mut left = false;
+        for row in self.state.departed(view, before) {
+            let Some(bounds) = self.motion.bounds_of(row.id()) else {
+                continue;
+            };
+            let task = self.state.task(row.id()).cloned().unwrap_or(row.task);
+            self.next_ghost += 1;
+            self.ghosts.push(Ghost {
+                row: TaskRow { task, ..row },
+                bounds,
+                start,
+                serial: self.next_ghost,
+            });
+            left = true;
+        }
+        if left {
+            self.motion.hold();
+        }
     }
 
     pub fn choose_backup_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

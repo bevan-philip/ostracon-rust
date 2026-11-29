@@ -997,3 +997,37 @@ fn dragging_a_task_onto_today_schedules_it(cx: &mut TestAppContext) {
     });
     assert_eq!(due, Some(Due::day(today)));
 }
+
+#[gpui_kit::test]
+fn a_completed_row_closes_up_where_it_was(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let (workspace, cx) = open(cx, |repo| {
+        for name in ["A", "B", "C"] {
+            repo.add_task(NewTask {
+                name: name.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+    });
+    let b = workspace.read_with(cx, |w, _| w.state.rows()[1].id());
+    let was = cx.update(|window, _| window.find(("task", b.0 as usize)).bounds());
+    cx.simulate_keystrokes("down down space");
+    cx.run_until_parked();
+    assert_eq!(names(&workspace, cx), ["A", "C"]);
+    let ghost = workspace.read_with(cx, |w, _| {
+        let [ghost] = &w.ghosts[..] else {
+            panic!("one ghost");
+        };
+        (
+            ghost.row.id(),
+            ghost.row.task.is_completed(),
+            ghost.bounds.size,
+        )
+    });
+    assert_eq!(
+        ghost,
+        (b, true, was.size),
+        "B, ticked, as tall as its row was"
+    );
+}

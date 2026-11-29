@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod composer;
 pub mod list;
+pub mod motion;
 pub mod overlays;
 pub mod pickers;
 pub mod quick_add;

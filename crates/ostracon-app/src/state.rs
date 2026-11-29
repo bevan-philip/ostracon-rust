@@ -388,6 +388,29 @@ impl AppState {
         self.row_index(id).is_some()
     }
 
+    /// The rows of `before`, the list as `view` showed it, that have since left it: completed, deleted, moved
+    /// away or rescheduled, but not ones only hidden under a collapsed parent. None when the view has changed.
+    pub fn departed(&self, view: View, before: &[TaskRow]) -> Vec<TaskRow> {
+        if view != self.view {
+            return Vec::new();
+        }
+        let collapsed_away = |id: TaskId| {
+            self.view != View::Today
+                && self
+                    .task(id)
+                    .is_some_and(|t| !t.is_completed() && self.view.project() == Some(t.project_id))
+                && self
+                    .ancestors(id)
+                    .iter()
+                    .any(|&a| self.task(a).is_some_and(|t| t.collapsed))
+        };
+        before
+            .iter()
+            .filter(|r| !self.is_in_list(r.id()) && !collapsed_away(r.id()))
+            .cloned()
+            .collect()
+    }
+
     /// The rows with the composer spliced in where it belongs: a new task at the end of the outline, a new
     /// subtask after its parent's last, and an edited task in its place.
     pub fn list_items(&self) -> ListItems {

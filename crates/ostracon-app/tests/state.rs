@@ -270,6 +270,43 @@ fn completing_moves_the_selection_and_can_be_undone() {
 }
 
 #[test]
+fn departures_are_rows_that_left_but_not_ones_collapsed_away() {
+    let mut state = state();
+    let ids = add_outline(&mut state, "A\n A1\nB\nC");
+    let departed = |state: &AppState, before: &[_]| -> Vec<TaskId> {
+        state
+            .departed(state.view, before)
+            .iter()
+            .map(|r| r.id())
+            .collect()
+    };
+
+    let before = state.rows().to_vec();
+    state.toggle_completed(Some(ids[0]));
+    assert_eq!(
+        departed(&state, &before),
+        [ids[0], ids[1]],
+        "a completed task takes its subtasks along"
+    );
+
+    state.undo_toast();
+    let before = state.rows().to_vec();
+    state.set_collapsed(ids[0], true);
+    assert!(
+        departed(&state, &before).is_empty(),
+        "collapsing only hides"
+    );
+
+    let before = state.rows().to_vec();
+    let view = state.view;
+    state.select_today();
+    assert!(
+        state.departed(view, &before).is_empty(),
+        "switching lists isn't leaving one"
+    );
+}
+
+#[test]
 fn parents_show_hidden_completed_subtasks() {
     let mut state = state();
     let ids = add_outline(&mut state, "A\n A1\n A2");
