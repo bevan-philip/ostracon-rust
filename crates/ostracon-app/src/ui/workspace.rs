@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ostracon_core::quickadd::Draft;
 use ostracon_core::settings::{Appearance, Scheme};
@@ -28,22 +29,56 @@ use crate::state::{AppState, Composer, Dialog, View};
 pub struct DraggedTasks {
     pub ids: Vec<TaskId>,
     pub label: SharedString,
+    /// The row it was picked up from: how wide it was, and how far in its checkbox sat.
+    pub width: Option<Pixels>,
+    pub inset: Pixels,
 }
 
+/// How far the dragged card reaches left of its checkbox.
+const CARD_PADDING: f32 = 12.;
+
 impl Render for DraggedTasks {
+    /// A card over the row it was picked up from, as in Todoist: its checkbox and name where they were, so it
+    /// lifts out of the list and follows the pointer.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::theme::{CHECKBOX, TASK_TEXT};
         let palette = super::theme::palette(cx);
-        div()
-            .px_3()
-            .py_1p5()
+        let card = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(CARD_PADDING))
+            .py(px(9.))
             .rounded_md()
             .bg(palette.card)
             .border_1()
             .border_color(palette.card_border)
             .shadow_lg()
-            .text_size(px(13.5))
-            .text_color(palette.text)
-            .child(self.label.clone())
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(CHECKBOX))
+                    .rounded_full()
+                    .border(px(1.5))
+                    .border_color(palette.muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(TASK_TEXT))
+                    .line_height(px(24.))
+                    .text_color(palette.text)
+                    .child(self.label.clone()),
+            );
+        div()
+            .pl((self.inset - px(CARD_PADDING)).max(px(0.)))
+            .map(|d| match self.width {
+                Some(width) => d.w(width),
+                None => d.max_w(px(480.)),
+            })
+            .child(card)
     }
 }
 

@@ -680,7 +680,12 @@ impl Workspace {
             } else {
                 task.name.clone().into()
             };
-            DraggedTasks { ids, label }
+            DraggedTasks {
+                ids,
+                label,
+                width: self.motion.bounds_of(id).map(|b| b.size.width),
+                inset: px(GUTTER + indent),
+            }
         };
 
         let row = div()
@@ -888,8 +893,10 @@ fn autoscroll_speed(list: Bounds<Pixels>, y: Pixels) -> f32 {
     }
 }
 
-/// Where dropped tasks would go: a line along the top of the row they would go above, `depth` levels in.
+/// Where dropped tasks would go: a line along the top of the row they would go above, `depth` levels in,
+/// starting from a ring as in Todoist.
 fn drop_line(palette: &Palette, depth: usize) -> Div {
+    const RING: f32 = 8.;
     div()
         .absolute()
         .top(px(-1.))
@@ -898,6 +905,17 @@ fn drop_line(palette: &Palette, depth: usize) -> Div {
         .h(px(2.))
         .rounded_full()
         .bg(palette.accent)
+        .child(
+            div()
+                .absolute()
+                .top(px(1. - RING / 2.))
+                .left(px(-RING / 2.))
+                .size(px(RING))
+                .rounded_full()
+                .border(px(2.))
+                .border_color(palette.accent)
+                .bg(palette.page),
+        )
 }
 
 /// A heading over a section of Today's list.
