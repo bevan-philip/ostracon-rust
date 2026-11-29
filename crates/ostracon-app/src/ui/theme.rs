@@ -489,6 +489,12 @@ pub fn palette(cx: &App) -> Palette {
 }
 
 impl Palette {
+    /// The gap where dragged tasks would land: a wash of the text colour, clearly lighter (or darker) than a
+    /// hovered row, as in Todoist.
+    pub fn landing(&self) -> Hsla {
+        self.text.opacity(if self.dark { 0.14 } else { 0.07 })
+    }
+
     pub fn urgency(&self, urgency: Urgency) -> Hsla {
         match urgency {
             Urgency::Overdue => self.overdue,

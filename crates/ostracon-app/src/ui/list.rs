@@ -14,13 +14,13 @@ use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::ZonedDateTime;
-use ostracon_core::TaskId;
 use ostracon_core::tree::TaskRow;
+use ostracon_core::{Project, TaskId};
 
 use super::actions::{Complete, Delete, Edit, NewSubtask, OpenOverview, shortcut};
 use super::motion::{self, GLIDE, HOLD, task_key};
 use super::theme::{self, CHECKBOX, INDENT, META_TEXT, Palette, TASK_TEXT};
-use super::workspace::{DraggedTasks, DropHover, Ghost, Workspace};
+use super::workspace::{DraggedTasks, DropHover, Ghost, Landing, Workspace};
 use crate::format;
 use crate::state::{AppState, DropTarget, ListItem, View};
 
@@ -107,7 +107,8 @@ impl Workspace {
         let show_completed = self.state.show_completed;
         let empty = self.state.rows().is_empty() && !self.state.composer.is_in_list();
         let outline_len = self.state.outline().len();
-        let drop = self.drop_target(cx);
+        let lift = self.lift(cx);
+        self.track_landing(lift.as_ref());
         let today = self.state.view == View::Today;
         self.descriptions.get_mut().start_frame();
         self.motion.show(self.state.view);
@@ -133,7 +134,7 @@ impl Workspace {
                     )
                     .into_any_element(),
             );
-            rows.extend(self.render_items(items.overdue, drop, &now, &palette, cx));
+            rows.extend(self.render_items(items.overdue, lift.as_ref(), &now, &palette, cx));
             let heading = section_heading(
                 &palette,
                 format!(
@@ -148,14 +149,9 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        rows.extend(self.render_items(items.outline, drop, &now, &palette, cx));
-        if let Some(target) = drop.filter(|t| t.before.is_none()) {
-            rows.push(
-                div()
-                    .relative()
-                    .child(drop_line(&palette, target.depth))
-                    .into_any_element(),
-            );
+        rows.extend(self.render_items(items.outline, lift.as_ref(), &now, &palette, cx));
+        if let Some(lift) = lift.as_ref().filter(|l| l.target.before.is_none()) {
+            rows.push(self.render_landing(lift, &palette, cx));
         }
         if !self.state.composer.is_in_list() {
             let add = div()
@@ -182,7 +178,7 @@ impl Workspace {
                 }));
             rows.push(self.motion.slide("add-task", add).into_any_element());
         }
-        rows.extend(self.render_items(items.completed, drop, &now, &palette, cx));
+        rows.extend(self.render_items(items.completed, lift.as_ref(), &now, &palette, cx));
 
         let column = div()
             .relative()
@@ -268,43 +264,123 @@ impl Workspace {
             )
     }
 
-    /// One section of the list: its task rows, and the composer if it is there.
+    /// One section of the list: its task rows, and the composer if it is there. While tasks are dragged over
+    /// it, they leave their place for where they would land.
     fn render_items(
         &self,
         items: Vec<ListItem>,
-        drop: Option<DropTarget>,
+        lift: Option<&Lift>,
         now: &ZonedDateTime,
         palette: &Palette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        items
-            .into_iter()
-            .filter_map(|item| match item {
-                ListItem::Task { row, index } => Some(
-                    self.motion
-                        .slide(
-                            task_key(row.id()),
-                            self.render_row(&row, index, drop, now, palette, false, cx),
-                        )
-                        .into_any_element(),
-                ),
-                ListItem::Composer { depth, .. } => self.composer.as_ref().map(|composer| {
-                    div()
-                        .id("list-composer")
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .pl(px(GUTTER + depth as f32 * INDENT - 4.))
-                        .py_2()
-                        .child(composer.clone())
-                        .into_any_element()
-                }),
-            })
-            .collect()
+        let mut elements = Vec::new();
+        for item in items {
+            match item {
+                ListItem::Task { row, index } => {
+                    let id = row.id();
+                    if let Some(lift) = lift {
+                        if lift.target.before == Some(id) {
+                            elements.push(self.render_landing(lift, palette, cx));
+                        }
+                        if lift.carried.iter().any(|r| r.id() == id) {
+                            continue;
+                        }
+                    }
+                    elements.push(
+                        self.motion
+                            .slide(
+                                task_key(id),
+                                self.render_row(&row, index, now, palette, false, cx),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                ListItem::Composer { depth, .. } => {
+                    if let Some(composer) = &self.composer {
+                        elements.push(
+                            div()
+                                .id("list-composer")
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .pl(px(GUTTER + depth as f32 * INDENT - 4.))
+                                .py_2()
+                                .child(composer.clone())
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
+        elements
     }
 
-    /// Where the dragged tasks would land, while they are dragged over the list.
-    fn drop_target(&self, cx: &App) -> Option<DropTarget> {
+    /// Notes where the landing is. Moving to another gap makes it grow open there; appearing, as a drag starts
+    /// or comes back over the list, it is open at once.
+    fn track_landing(&mut self, lift: Option<&Lift>) {
+        let before = lift.map(|l| l.target.before);
+        self.landing = match (self.landing, before) {
+            (_, None) => None,
+            (Some(landing), Some(before)) if landing.before == before => Some(landing),
+            (previous, Some(before)) => {
+                self.next_landing += 1;
+                Some(Landing {
+                    before,
+                    serial: self.next_landing,
+                    grows: previous.is_some(),
+                })
+            }
+        };
+    }
+
+    /// The tasks being dragged over the list, and where they would land.
+    fn lift(&self, cx: &App) -> Option<Lift> {
         let hover = self.drop_hover.as_ref().filter(|_| cx.has_active_drag())?;
-        Some(self.state.drop_target(&hover.ids, hover.gap, hover.depth))
+        Some(Lift {
+            target: self.state.drop_target(&hover.ids, hover.gap, hover.depth),
+            carried: self.state.carried(&hover.ids),
+            gap: hover.gap,
+            height: hover.height,
+        })
+    }
+
+    /// Where the dragged tasks would land, as in Todoist: a grey gap as tall as the row picked up, as deep as
+    /// they would go, under the drop line. A gap that opens somewhere new grows open while the rows below glide
+    /// down in step, and the one it left closes as the rows below it glide up. While the pointer is over it, it
+    /// holds the gap it stands for.
+    fn render_landing(&self, lift: &Lift, palette: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let depth = lift.target.depth;
+        let (gap, height) = (lift.gap, lift.height);
+        let ground = div()
+            .absolute()
+            .top_0()
+            .left(px(GUTTER + depth as f32 * INDENT - 4.))
+            .right_0()
+            .h(height)
+            .rounded_md()
+            .bg(palette.landing());
+        let ground = match self.landing.filter(|l| l.grows) {
+            Some(landing) => ground
+                .with_animation(
+                    ("landing", landing.serial),
+                    Animation::new(GLIDE),
+                    move |ground, delta| ground.h(height * motion::ease(delta)),
+                )
+                .into_any_element(),
+            None => ground.into_any_element(),
+        };
+        div()
+            .id("drop-landing")
+            .relative()
+            .h(height)
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedTasks>, _, cx| {
+                    this.hover_gap(event, gap, cx)
+                }),
+            )
+            .child(ground)
+            .child(drop_line(palette, depth))
+            .test_support()
+            .into_any_element()
     }
 
     /// While a drag is held near an edge of the list, scrolls it a step each frame, then replays the pointer
@@ -372,8 +448,10 @@ impl Workspace {
         }
         let (start, depth) = self.drag_origin.unwrap_or((position.x, 0));
         let shift = ((position.x - start) / px(INDENT)).round() as isize;
+        let drag = event.drag(cx);
         let hover = DropHover {
-            ids: event.drag(cx).ids.clone(),
+            ids: drag.ids.clone(),
+            height: drag.size.map_or(px(42.), |s| s.height),
             gap,
             depth: depth as isize + shift,
         };
@@ -482,7 +560,7 @@ impl Workspace {
             .w(bounds.size.width)
             .h(height)
             .overflow_hidden()
-            .child(self.render_row(&ghost.row, 0, None, now, palette, true, cx))
+            .child(self.render_row(&ghost.row, 0, now, palette, true, cx))
             .child(div().absolute().size_full().top_0().left_0().occlude())
             .with_animation(
                 ("ghost", ghost.serial),
@@ -496,12 +574,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// A task's row. A `ghost` is only drawn: it takes no part in dragging, and tests don't see it.
     fn render_row(
         &self,
         row: &TaskRow,
         index: usize,
-        drop: Option<DropTarget>,
         now: &ZonedDateTime,
         palette: &Palette,
         ghost: bool,
@@ -513,11 +590,6 @@ impl Workspace {
         let completed = task.is_completed();
         let indent = row.depth as f32 * INDENT;
         let depth = row.depth;
-        let dragged = drop.is_some()
-            && self
-                .drop_hover
-                .as_ref()
-                .is_some_and(|h| h.ids.contains(&id));
 
         let chevron = row.has_children().then(|| {
             let collapsed = task.collapsed;
@@ -583,89 +655,17 @@ impl Workspace {
                 this.act(window, cx, |s| s.toggle_completed_of(&[id]));
             }));
 
-        let today = self.state.view == View::Today;
-        let mut meta: Vec<AnyElement> = Vec::new();
-        // Today's section needs no "Today" on every task, only the time of those that have one.
-        let due_label = task.due.and_then(|due| match due.time {
-            _ if !today || due.days_from(now) != 0 => Some(format::due_label(due, now)),
-            Some(time) => Some(time.strftime("%H:%M").to_string()),
-            None => None,
-        });
-        if let (Some(due), Some(label)) = (task.due, due_label) {
-            let color = if completed {
-                palette.faint
-            } else {
-                palette.urgency(format::urgency(due, now))
-            };
-            meta.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_color(color)
-                    .child(Icon::new(Lucide::Calendar).xsmall())
-                    .child(label)
-                    .into_any_element(),
-            );
-        }
-        if !task.reminders.is_empty() {
-            meta.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_0p5()
-                    .child(Icon::new(Lucide::Bell).xsmall())
-                    .when(task.reminders.len() > 1, |d| {
-                        d.child(task.reminders.len().to_string())
-                    })
-                    .into_any_element(),
-            );
-        }
-        if row.subtask_count > 0 {
-            meta.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(Icon::new(Lucide::GitBranch).xsmall())
-                    .child(format!(
-                        "{}/{}",
-                        row.completed_subtask_count, row.subtask_count
-                    ))
-                    .into_any_element(),
-            );
-        }
-        // Today never shows subtasks beneath their parent, so none are hidden there.
-        let hidden = row.hidden_completed_count();
-        if hidden > 0 && !self.state.show_completed && !today {
-            meta.push(
-                div()
-                    .child(format!("{hidden} completed hidden"))
-                    .into_any_element(),
-            );
-        }
-        // Today gathers tasks from every project, so each says which it is in, at the right as in Todoist.
-        if today && let Some(project) = self.state.project_by_id(task.project_id) {
-            meta.push(
-                div()
-                    .ml_auto()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(project.name.clone())
-                    .child(
-                        Icon::new(if project.is_inbox {
-                            Lucide::Inbox
-                        } else {
-                            Lucide::Hash
-                        })
-                        .xsmall()
-                        .text_color(theme::project_color(project.color)),
-                    )
-                    .into_any_element(),
-            );
-        }
-
+        // Today gathers tasks from every project, so each says which it is in.
+        let project = (self.state.view == View::Today)
+            .then(|| self.state.project_by_id(task.project_id).cloned())
+            .flatten();
+        let meta = row_meta(
+            row,
+            project.as_ref(),
+            self.state.show_completed,
+            now,
+            palette,
+        );
         let description = self.descriptions.borrow_mut().preview(
             id,
             &task.description,
@@ -675,19 +675,21 @@ impl Workspace {
         );
         let drag = {
             let ids = self.state.acting_on(Some(id));
-            let label: SharedString = if ids.len() > 1 {
-                format!("{} tasks", ids.len()).into()
-            } else {
-                task.name.clone().into()
-            };
+            let single = ids.len() == 1;
             DraggedTasks {
+                label: if single {
+                    task.name.clone().into()
+                } else {
+                    format!("{} tasks", ids.len()).into()
+                },
                 ids,
-                label,
-                width: self.motion.bounds_of(id).map(|b| b.size.width),
+                row: single.then(|| row.clone()),
+                project,
+                show_completed: self.state.show_completed,
+                size: self.motion.bounds_of(id).map(|b| b.size),
                 inset: px(GUTTER + indent),
             }
         };
-
         let row = div()
             .id(("task", id.0 as usize))
             .relative()
@@ -696,13 +698,9 @@ impl Workspace {
             .when(selected, |d| d.bg(palette.row_selected))
             .when(!selected, |d| d.hover(|d| d.bg(palette.row_hover)))
             .rounded_md()
-            .when(dragged, |d| d.opacity(0.4))
-            .when_some(drop.filter(|t| t.before == Some(id)), |d, target| {
-                d.child(drop_line(palette, target.depth))
-            })
             // The drop target receives this value, not the preview view, so it must carry the ids.
             // Completed tasks aren't part of the outline, so they can't be dragged into it.
-            .when(!completed, |d| {
+            .when(!completed && !ghost, |d| {
                 d.on_drag(drag, |drag: &DraggedTasks, _, _, cx| {
                     cx.new(|_| drag.clone())
                 })
@@ -714,12 +712,14 @@ impl Workspace {
                 }),
             )
             // The lower half of a row is the gap below it.
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<DraggedTasks>, _, cx| {
-                    let lower = event.event.position.y > event.bounds.center().y;
-                    this.hover_gap(event, index + usize::from(lower), cx)
-                }),
-            )
+            .when(!ghost, |d| {
+                d.on_drag_move(cx.listener(
+                    move |this, event: &DragMoveEvent<DraggedTasks>, _, cx| {
+                        let lower = event.event.position.y > event.bounds.center().y;
+                        this.hover_gap(event, index + usize::from(lower), cx)
+                    },
+                ))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.click_row(id, event, window, cx)
@@ -764,17 +764,7 @@ impl Workspace {
                                     .child(task.name.clone()),
                             )
                             .children(description)
-                            .when(!meta.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_3()
-                                        .text_size(px(META_TEXT))
-                                        .text_color(palette.muted)
-                                        .children(meta),
-                                )
-                            }),
+                            .when(!meta.is_empty(), |d| d.child(meta_line(palette, meta))),
                     ),
             );
 
@@ -891,6 +881,119 @@ fn autoscroll_speed(list: Bounds<Pixels>, y: Pixels) -> f32 {
     } else {
         0.
     }
+}
+
+/// The details under a task's name: when it is due, its reminders and subtasks, and in Today (when `project`
+/// is given) the project it is in, at the right as in Todoist.
+pub fn row_meta(
+    row: &TaskRow,
+    project: Option<&Project>,
+    show_completed: bool,
+    now: &ZonedDateTime,
+    palette: &Palette,
+) -> Vec<AnyElement> {
+    let task = &row.task;
+    let today = project.is_some();
+    let mut meta: Vec<AnyElement> = Vec::new();
+    // Today's section needs no "Today" on every task, only the time of those that have one.
+    let due_label = task.due.and_then(|due| match due.time {
+        _ if !today || due.days_from(now) != 0 => Some(format::due_label(due, now)),
+        Some(time) => Some(time.strftime("%H:%M").to_string()),
+        None => None,
+    });
+    if let (Some(due), Some(label)) = (task.due, due_label) {
+        let color = if task.is_completed() {
+            palette.faint
+        } else {
+            palette.urgency(format::urgency(due, now))
+        };
+        meta.push(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_color(color)
+                .child(Icon::new(Lucide::Calendar).xsmall())
+                .child(label)
+                .into_any_element(),
+        );
+    }
+    if !task.reminders.is_empty() {
+        meta.push(
+            div()
+                .flex()
+                .items_center()
+                .gap_0p5()
+                .child(Icon::new(Lucide::Bell).xsmall())
+                .when(task.reminders.len() > 1, |d| {
+                    d.child(task.reminders.len().to_string())
+                })
+                .into_any_element(),
+        );
+    }
+    if row.subtask_count > 0 {
+        meta.push(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(Icon::new(Lucide::GitBranch).xsmall())
+                .child(format!(
+                    "{}/{}",
+                    row.completed_subtask_count, row.subtask_count
+                ))
+                .into_any_element(),
+        );
+    }
+    // Today never shows subtasks beneath their parent, so none are hidden there.
+    let hidden = row.hidden_completed_count();
+    if hidden > 0 && !show_completed && !today {
+        meta.push(
+            div()
+                .child(format!("{hidden} completed hidden"))
+                .into_any_element(),
+        );
+    }
+    if let Some(project) = project {
+        meta.push(
+            div()
+                .ml_auto()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(project.name.clone())
+                .child(
+                    Icon::new(if project.is_inbox {
+                        Lucide::Inbox
+                    } else {
+                        Lucide::Hash
+                    })
+                    .xsmall()
+                    .text_color(theme::project_color(project.color)),
+                )
+                .into_any_element(),
+        );
+    }
+    meta
+}
+
+pub fn meta_line(palette: &Palette, meta: Vec<AnyElement>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .text_size(px(META_TEXT))
+        .text_color(palette.muted)
+        .children(meta)
+}
+
+/// Tasks dragged over the list: where they would land, the rows they take along, and how tall a gap they need.
+struct Lift {
+    target: DropTarget,
+    carried: Vec<TaskRow>,
+    /// The gap the pointer is over, which the landing holds while the pointer is over it.
+    gap: usize,
+    height: Pixels,
 }
 
 /// Where dropped tasks would go: a line along the top of the row they would go above, `depth` levels in,

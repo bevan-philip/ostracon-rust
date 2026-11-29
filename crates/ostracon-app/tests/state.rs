@@ -1094,3 +1094,14 @@ fn deleting_in_today_moves_the_selection_past_subtasks_that_go_too() {
     assert_eq!(shown(&state), ["B"]);
     assert_eq!(state.selection, Selection::single(next));
 }
+
+#[test]
+fn dragging_carries_subtasks_along() {
+    let mut state = state();
+    let ids = add_outline(&mut state, "A\n A1\n  A1a\nB\n B1");
+    let carried = |dragged: &[TaskId]| -> Vec<TaskId> {
+        state.carried(dragged).iter().map(|r| r.id()).collect()
+    };
+    assert_eq!(carried(&[ids[0]]), [ids[0], ids[1], ids[2]]);
+    assert_eq!(carried(&[ids[1], ids[4]]), [ids[1], ids[2], ids[4]]);
+}

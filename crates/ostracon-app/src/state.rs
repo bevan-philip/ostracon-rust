@@ -481,6 +481,14 @@ impl AppState {
             .collect()
     }
 
+    /// The outline rows that dragging `dragged` takes along: those tasks and their subtasks, in order.
+    pub fn carried(&self, dragged: &[TaskId]) -> Vec<TaskRow> {
+        tree::removing(self.rows.outline(), |row| dragged.contains(&row.id()))
+            .filter(|(_, removed)| *removed)
+            .map(|(row, _)| row.clone())
+            .collect()
+    }
+
     pub fn ancestors(&self, id: TaskId) -> Vec<TaskId> {
         tree::ancestors(&self.snapshot.tasks, id)
     }

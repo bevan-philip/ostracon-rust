@@ -1031,3 +1031,78 @@ fn a_completed_row_closes_up_where_it_was(cx: &mut TestAppContext) {
         "B, ticked, as tall as its row was"
     );
 }
+
+#[gpui_kit::test]
+fn a_dragged_task_leaves_its_place_for_where_it_would_land(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, point, px,
+    };
+    let (workspace, cx) = open(cx, |repo| {
+        for name in ["A", "B", "C"] {
+            repo.add_task(NewTask {
+                name: name.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+    });
+    let ids = workspace.read_with(cx, |w, _| {
+        w.state.rows().iter().map(|r| r.id()).collect::<Vec<_>>()
+    });
+    let row = |id: ostracon_core::TaskId| ("task", id.0 as usize);
+    let (from, a) = cx.update(|window, _| {
+        (
+            window.find(row(ids[2])).bounds().center(),
+            window.find(row(ids[0])).bounds(),
+        )
+    });
+    let pointer = |position| MouseMoveEvent {
+        position,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::default(),
+    };
+    // Picked up from C and held over the top of A.
+    cx.update(|window, cx| {
+        window.dispatch_event(pointer(from).to_platform_input(), cx);
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                click_count: 1,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        for to in [
+            point(from.x, from.y - px(10.)),
+            point(from.x, from.y - px(12.)),
+            point(from.x, a.top() + px(4.)),
+        ] {
+            window.dispatch_event(pointer(to).to_platform_input(), cx);
+            window.render_frame(cx);
+        }
+    });
+    // Past the glide to the landing.
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    cx.update(|window, cx| window.render_frame(cx));
+    let (c, landing, a_now) = cx.update(|window, _| {
+        (
+            window.try_find(row(ids[2])),
+            window.try_find("drop-landing").map(|l| l.bounds()),
+            window.find(row(ids[0])).bounds(),
+        )
+    });
+    assert!(c.is_none(), "C has left its place");
+    let landing = landing.expect("C is shown where it would land");
+    assert_eq!(landing.top(), a.top(), "in A's place");
+    assert_eq!(a_now.top(), landing.bottom(), "with A moved down below it");
+    let landing = workspace.read_with(cx, |w, _| w.landing).unwrap();
+    assert_eq!(landing.before, Some(ids[0]));
+    assert!(
+        landing.grows,
+        "it grew open there, having opened at C's place first"
+    );
+}

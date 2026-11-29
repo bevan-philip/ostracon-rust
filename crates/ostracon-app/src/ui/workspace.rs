@@ -12,7 +12,7 @@ use gpui_kit::*;
 use ostracon_core::quickadd::Draft;
 use ostracon_core::settings::{Appearance, Scheme};
 use ostracon_core::tree::TaskRow;
-use ostracon_core::{ProjectColor, TaskId};
+use ostracon_core::{Project, ProjectColor, TaskId};
 
 use super::actions::*;
 use super::composer::{ComposerEvent, ComposerSeed, ComposerView};
@@ -28,9 +28,14 @@ use crate::state::{AppState, Composer, Dialog, View};
 #[derive(Clone)]
 pub struct DraggedTasks {
     pub ids: Vec<TaskId>,
+    /// The task's name, or how many there are.
     pub label: SharedString,
-    /// The row it was picked up from: how wide it was, and how far in its checkbox sat.
-    pub width: Option<Pixels>,
+    /// The task's row, when it is one, for its details; and in Today its project, as the row shows it.
+    pub row: Option<TaskRow>,
+    pub project: Option<Project>,
+    pub show_completed: bool,
+    /// The row it was picked up from: how big it was, and how far in its checkbox sat.
+    pub size: Option<Size<Pixels>>,
     pub inset: Pixels,
 }
 
@@ -38,14 +43,23 @@ pub struct DraggedTasks {
 const CARD_PADDING: f32 = 12.;
 
 impl Render for DraggedTasks {
-    /// A card over the row it was picked up from, as in Todoist: its checkbox and name where they were, so it
-    /// lifts out of the list and follows the pointer.
+    /// A card over the row it was picked up from, as in Todoist: its checkbox, name and details where they
+    /// were, so it lifts out of the list and follows the pointer.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use super::theme::{CHECKBOX, TASK_TEXT};
         let palette = super::theme::palette(cx);
+        let meta = self.row.as_ref().map_or_else(Vec::new, |row| {
+            let now = jiff::ZonedDateTime::now();
+            super::list::row_meta(
+                row,
+                self.project.as_ref(),
+                self.show_completed,
+                &now,
+                &palette,
+            )
+        });
         let card = div()
             .flex()
-            .items_center()
             .gap(px(10.))
             .px(px(CARD_PADDING))
             .py(px(9.))
@@ -57,6 +71,7 @@ impl Render for DraggedTasks {
             .child(
                 div()
                     .flex_none()
+                    .mt(px(3.))
                     .size(px(CHECKBOX))
                     .rounded_full()
                     .border(px(1.5))
@@ -64,18 +79,27 @@ impl Render for DraggedTasks {
             )
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(TASK_TEXT))
-                    .line_height(px(24.))
-                    .text_color(palette.text)
-                    .child(self.label.clone()),
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(TASK_TEXT))
+                            .line_height(px(24.))
+                            .text_color(palette.text)
+                            .child(self.label.clone()),
+                    )
+                    .when(!meta.is_empty(), |d| {
+                        d.child(super::list::meta_line(&palette, meta))
+                    }),
             );
         div()
             .pl((self.inset - px(CARD_PADDING)).max(px(0.)))
-            .map(|d| match self.width {
-                Some(width) => d.w(width),
+            .map(|d| match self.size {
+                Some(size) => d.w(size.width),
                 None => d.max_w(px(480.)),
             })
             .child(card)
@@ -87,6 +111,8 @@ impl Render for DraggedTasks {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DropHover {
     pub ids: Vec<TaskId>,
+    /// How tall a gap they need: the row they were picked up from.
+    pub height: Pixels,
     pub gap: usize,
     pub depth: isize,
 }
@@ -106,6 +132,16 @@ impl Ghost {
     pub fn is_over(&self, now: Instant) -> bool {
         now >= self.start + super::motion::HOLD + super::motion::GLIDE
     }
+}
+
+/// Where the landing for dragged tasks is, by the row it stands before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Landing {
+    pub before: Option<TaskId>,
+    /// Tells this landing from the last, so each grows open afresh.
+    pub serial: usize,
+    /// Whether it moved here from another gap, and so grows open, rather than appearing open.
+    pub grows: bool,
 }
 
 /// The open task overview's inputs.
@@ -183,6 +219,8 @@ pub struct Workspace {
     pub motion: Motion,
     pub ghosts: Vec<Ghost>,
     next_ghost: usize,
+    pub landing: Option<Landing>,
+    pub next_landing: usize,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -218,6 +256,8 @@ impl Workspace {
             motion: Motion::default(),
             ghosts: Vec::new(),
             next_ghost: 0,
+            landing: None,
+            next_landing: 0,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
