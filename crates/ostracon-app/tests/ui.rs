@@ -908,6 +908,25 @@ fn the_overview_description_keeps_its_size_when_editing_starts(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn a_long_name_wraps_when_editing_as_it_does_when_shown(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, |repo| {
+        repo.add_task(NewTask {
+            name: "Bring the agenda, the minutes and the budget ".repeat(4),
+            ..Default::default()
+        })
+        .unwrap();
+    });
+    cx.simulate_keystrokes("j secondary-o");
+    cx.run_until_parked();
+    let shown = cx.debug_bounds("overview-name").unwrap();
+    workspace.update_in(cx, |w, window, cx| w.edit_overview(false, window, cx));
+    cx.run_until_parked();
+    let editing = cx.debug_bounds("overview-editor-name").unwrap();
+    assert!(shown.size.height > gpui_kit::px(28.), "it wraps: {shown:?}");
+    assert_eq!(editing.size.height, shown.size.height);
+}
+
+#[gpui_kit::test]
 fn schemes_recolour_the_app_and_its_components(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, |_| {});
     let flexoki_paper = Hsla::from(rgb(0xfffcf0));
