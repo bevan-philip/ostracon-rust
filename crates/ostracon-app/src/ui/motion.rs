@@ -171,14 +171,6 @@ pub struct MotionScope {
     child: AnyElement,
 }
 
-impl IntoElement for MotionScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for MotionScope {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -242,14 +234,6 @@ pub struct Slide {
     motion: Motion,
     key: ElementId,
     child: AnyElement,
-}
-
-impl IntoElement for Slide {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Slide {

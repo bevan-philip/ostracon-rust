@@ -118,10 +118,14 @@ fn main() {
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            // The window opens asynchronously; an app without it is no use, so failing is fatal.
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| Workspace::new(state, notifier, window, cx))
+            });
+            cx.spawn(async move |_| {
+                opened.await.expect("failed to open the window");
             })
-            .expect("failed to open the window");
+            .detach();
             cx.activate(true);
         });
 }

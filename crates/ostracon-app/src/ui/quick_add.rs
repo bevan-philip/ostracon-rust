@@ -827,14 +827,6 @@ struct Prepaint {
     blocks: Vec<PaintQuad>,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 /// The text to draw, its spans runs, and the ranges drawn as blocks with their backgrounds.
 struct Spans {
     display: SharedString,
