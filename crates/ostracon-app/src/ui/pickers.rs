@@ -44,8 +44,8 @@ impl DatePicker {
         });
         let calendar = cx.new(|cx| {
             let mut state = CalendarState::new(window, cx);
-            if let Some(date) = due.and_then(|d| to_chrono(d.date)) {
-                state.set_date(date, window, cx);
+            if let Some(due) = due {
+                state.set_date(due.date, window, cx);
             }
             state
         });
@@ -77,10 +77,8 @@ impl DatePicker {
                     let CalendarEvent::Selected(CalendarDate::Single(Some(date))) = event else {
                         return;
                     };
-                    if let Some(date) = from_chrono(*date) {
-                        let time = this.time_of_day(cx);
-                        this.choose(Some(Due { date, time }), cx);
-                    }
+                    let time = this.time_of_day(cx);
+                    this.choose(Some(Due { date: *date, time }), cx);
                 },
             ),
         ];
@@ -196,7 +194,7 @@ impl Render for DatePicker {
             .child(
                 Calendar::new(&self.calendar)
                     .small()
-                    .first_day_of_week(chrono::Weekday::Mon),
+                    .first_day_of_week(Weekday::Monday),
             )
             .child(
                 div()
@@ -382,14 +380,4 @@ impl Render for ReminderEditor {
                 )
             })
     }
-}
-
-/// A date in chrono, for gpui-kit's calendar. Everything else in Ostracon uses jiff.
-fn to_chrono(date: Date) -> Option<chrono::NaiveDate> {
-    chrono::NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
-}
-
-fn from_chrono(date: chrono::NaiveDate) -> Option<Date> {
-    use chrono::Datelike as _;
-    Date::new(date.year() as i16, date.month() as i8, date.day() as i8).ok()
 }

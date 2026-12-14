@@ -18,8 +18,7 @@ unclear, do what Todoist does. README.md covers usage.
 
 ## Rules
 
-- Dates and times are jiff 1.0 everywhere. chrono appears only at the boundary with gpui-kit's calendar
-  (`ui/pickers.rs`).
+- Dates and times are jiff 1.0 everywhere, gpui-kit's calendar included.
 - Every write goes through `Repository::transaction` (savepoints nest), and in the app through
   `AppState::perform`, which reloads and reconciles. Change UI state only after a write succeeds.
 - State that refers to tasks or projects is an explicit type in `state.rs` (`Selection`, `Composer`,
@@ -29,9 +28,10 @@ unclear, do what Todoist does. README.md covers usage.
 
 ## GPUI notes
 
-- gpui comes only through `gpui-kit = "=0.9.0"`; never add gpui or gpui-pre crates directly. Import with
-  `use gpui_kit::*;` and `gpui_kit::prelude::FluentBuilder` for `.when`.
-- gpui-pre 0.3.11 needs a recent compiler; `rust-toolchain.toml` pins it.
+- gpui comes only through `gpui-kit = "=1.0.0"`, which pins official gpui 0.3.0; never add gpui crates
+  directly. Import with `use gpui_kit::*;` and `gpui_kit::prelude::FluentBuilder` for `.when`.
+- gpui-kit 1.0 needs Rust 1.100; `rust-toolchain.toml` pins it.
+- Custom elements implement only `Element`: gpui gives every `Element` its `IntoElement`.
 - Bare identifiers in key-binding predicates match only the innermost context, but `!X` checks the whole
   stack: list shortcuts use `TaskList && !QuickAdd && !Input` so plain keys don't fire while typing.
 - Render helpers that return `impl IntoElement` need `+ use<>` or they borrow `self` and `cx`.
