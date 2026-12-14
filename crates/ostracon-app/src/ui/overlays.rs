@@ -747,7 +747,12 @@ impl Workspace {
                     .rounded_lg()
                     .border_1()
                     .border_color(palette.card_border)
-                    .child(div().font_weight(FontWeight::BOLD).child(name))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .debug_selector(|| "overview-editor-name".into())
+                            .child(name),
+                    )
                     .when_some(suggestions, |d, s| {
                         d.child(
                             div()

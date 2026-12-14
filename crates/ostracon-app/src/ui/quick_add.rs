@@ -1,5 +1,5 @@
-//! The composer's name field: a single-line text input over a quick-add [`Draft`], drawing recognised
-//! projects, dates and reminders as inline blocks, with `#project` autocomplete.
+//! The composer's name field: a text input over a quick-add [`Draft`] that wraps onto as many rows as it needs,
+//! drawing recognised projects, dates and reminders as inline blocks, with `#project` autocomplete.
 //!
 //! Adapted from GPUI's `examples/input.rs`. Editing goes through the draft, so backspacing over a block turns
 //! it back into literal text instead of deleting a character.
@@ -134,8 +134,7 @@ pub struct QuickAddInput {
     recognise: bool,
     text_size: Pixels,
     line_height: Pixels,
-    scroll_x: Pixels,
-    last_layout: Option<ShapedLine>,
+    last_layout: Option<WrappedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     selecting: bool,
 }
@@ -162,7 +161,6 @@ impl QuickAddInput {
             recognise: true,
             text_size: px(TASK_TEXT),
             line_height: px(24.),
-            scroll_x: px(0.),
             last_layout: None,
             last_bounds: None,
             selecting: false,
@@ -489,7 +487,7 @@ impl QuickAddInput {
         if self.draft.is_empty() {
             return 0;
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        index_for_point(line, position - bounds.origin, self.line_height)
     }
 
     fn on_mouse_down(
@@ -752,16 +750,15 @@ impl EntityInputHandler for QuickAddInput {
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
         let range = self.utf8_range(&range);
-        Some(Bounds::from_corners(
-            point(
-                bounds.left() + layout.x_for_index(range.start) - self.scroll_x,
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + layout.x_for_index(range.end) - self.scroll_x,
-                bounds.bottom(),
-            ),
-        ))
+        // A range across rows is bounded by its rectangle on each row; an empty one is the caret's place.
+        let local = range_rects(layout, range.clone(), self.line_height)
+            .into_iter()
+            .reduce(|a, b| a.union(&b))
+            .or_else(|| {
+                let at = layout.position_for_index(range.start, self.line_height)?;
+                Some(Bounds::new(at, size(px(0.), self.line_height)))
+            })?;
+        Some(Bounds::new(bounds.origin + local.origin, local.size))
     }
 
     fn character_index_for_point(
@@ -773,7 +770,7 @@ impl EntityInputHandler for QuickAddInput {
         let bounds = self.last_bounds?;
         let layout = self.last_layout.as_ref()?;
         let local = bounds.localize(&point)?;
-        Some(self.utf16_offset(layout.closest_index_for_x(local.x + self.scroll_x)))
+        Some(self.utf16_offset(index_for_point(layout, local, self.line_height)))
     }
 }
 
@@ -824,9 +821,9 @@ struct TextElement {
 }
 
 struct Prepaint {
-    line: Option<ShapedLine>,
+    line: Option<WrappedLine>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
     blocks: Vec<PaintQuad>,
 }
 
@@ -836,6 +833,154 @@ impl IntoElement for TextElement {
     fn into_element(self) -> Self::Element {
         self
     }
+}
+
+/// The text to draw, its spans runs, and the ranges drawn as blocks with their backgrounds.
+struct Spans {
+    display: SharedString,
+    runs: Vec<TextRun>,
+    blocks: Vec<(Range<usize>, Hsla)>,
+}
+
+impl Spans {
+    fn new(input: &QuickAddInput, style: &TextStyle, cx: &App) -> Spans {
+        let palette = theme::palette(cx);
+        let text = input.text();
+        let base = TextRun {
+            len: 0,
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        if text.is_empty() {
+            let placeholder = input.placeholder.clone();
+            let run = TextRun {
+                len: placeholder.len(),
+                color: palette.faint,
+                ..base
+            };
+            return Spans {
+                display: placeholder,
+                runs: vec![run],
+                blocks: Vec::new(),
+            };
+        }
+        let mut runs = Vec::new();
+        let mut blocks = Vec::new();
+        let mut offset = 0;
+        for segment in input.draft.segments() {
+            let (len, color, background) = match segment {
+                quickadd::Segment::Text { text, .. } => (text.len(), style.color, None),
+                quickadd::Segment::Block(block) => {
+                    let (fg, bg) = match block.value {
+                        BlockValue::Project(id) => {
+                            let color = input
+                                .projects
+                                .iter()
+                                .find(|p| p.id == id)
+                                .map_or(palette.accent, |p| theme::project_color(p.color));
+                            (color, theme::mix(palette.page, color, 0.16))
+                        }
+                        BlockValue::Due(_) => (palette.today, palette.block_due),
+                        BlockValue::Reminder(_) => (palette.tomorrow, palette.block_reminder),
+                    };
+                    (block.text.len(), fg, Some(bg))
+                }
+            };
+            if let Some(background) = background {
+                blocks.push((offset..offset + len, background));
+            }
+            runs.push(TextRun {
+                len,
+                color,
+                ..base.clone()
+            });
+            offset += len;
+        }
+        if let Some(marked) = &input.marked {
+            // Underline text being composed.
+            runs = split_runs(runs, marked.clone(), |run| {
+                run.underline = Some(UnderlineStyle {
+                    color: Some(run.color),
+                    thickness: px(1.),
+                    wavy: false,
+                });
+            });
+        }
+        Spans {
+            // A name stored with a line break shows it as a space, as a paste does: one byte for one, so every
+            // index still points at the same place in the draft.
+            display: text.replace(['\n', '\r'], " ").into(),
+            runs,
+            blocks,
+        }
+    }
+
+    fn shape(&self, font_size: Pixels, width: Pixels, window: &Window) -> WrappedLine {
+        window
+            .text_system()
+            .shape_text(
+                self.display.clone(),
+                font_size,
+                &self.runs,
+                Some(width),
+                None,
+            )
+            .ok()
+            .and_then(|lines| lines.into_iter().next())
+            .unwrap_or_default()
+    }
+}
+
+/// Where each row of a wrapped line starts, and where the last one ends.
+fn row_starts(line: &WrappedLine) -> Vec<usize> {
+    let runs = line.runs();
+    std::iter::once(0)
+        .chain(
+            line.wrap_boundaries()
+                .iter()
+                .map(|b| runs[b.run_ix].glyphs[b.glyph_ix].index),
+        )
+        .chain([line.len()])
+        .collect()
+}
+
+/// The text index nearest a point relative to the line's top left, staying on the row the point is in.
+fn index_for_point(line: &WrappedLine, local: Point<Pixels>, line_height: Pixels) -> usize {
+    let starts = row_starts(line);
+    let rows = starts.len() - 1;
+    let row = ((local.y / line_height).max(0.) as usize).min(rows - 1);
+    let (start, end) = (starts[row], starts[row + 1]);
+    let layout = &line.unwrapped_layout;
+    layout
+        .closest_index_for_x(layout.x_for_index(start) + local.x.max(px(0.)))
+        .clamp(start, end)
+}
+
+/// One rectangle per row that `range` covers, relative to the line's top left.
+fn range_rects(
+    line: &WrappedLine,
+    range: Range<usize>,
+    line_height: Pixels,
+) -> Vec<Bounds<Pixels>> {
+    let layout = &line.unwrapped_layout;
+    row_starts(line)
+        .windows(2)
+        .enumerate()
+        .filter_map(|(row, pair)| {
+            let (start, end) = (range.start.max(pair[0]), range.end.min(pair[1]));
+            (start < end).then(|| {
+                let left = layout.x_for_index(pair[0]);
+                let top = line_height * row as f32;
+                Bounds::from_corners(
+                    point(layout.x_for_index(start) - left, top),
+                    point(layout.x_for_index(end) - left, top + line_height),
+                )
+            })
+        })
+        .collect()
 }
 
 impl Element for TextElement {
@@ -850,6 +995,7 @@ impl Element for TextElement {
         None
     }
 
+    /// As tall as the text's rows when wrapped to the width it is given.
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -859,8 +1005,25 @@ impl Element for TextElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let spans = Spans::new(self.input.read(cx), &text_style, cx);
+        let layout = window.request_measured_layout(style, move |known, available, window, _| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let rows = width.map_or(1, |width| {
+                spans
+                    .shape(font_size, width, window)
+                    .wrap_boundaries()
+                    .len()
+                    + 1
+            });
+            size(width.unwrap_or_default(), line_height * rows as f32)
+        });
+        (layout, ())
     }
 
     fn prepaint(
@@ -874,116 +1037,52 @@ impl Element for TextElement {
     ) -> Prepaint {
         let palette = theme::palette(cx);
         let input = self.input.read(cx);
-        let text = input.text();
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let base = TextRun {
-            len: 0,
-            font: style.font(),
-            color: style.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        let line_height = window.line_height();
+        let spans = Spans::new(input, &style, cx);
+        let line = spans.shape(font_size, bounds.size.width, window);
+        let origin = bounds.origin;
 
-        let (display, runs, block_ranges) = if text.is_empty() {
-            let placeholder = input.placeholder.to_string();
-            let run = TextRun {
-                len: placeholder.len(),
-                color: palette.faint,
-                ..base.clone()
-            };
-            (placeholder, vec![run], Vec::new())
-        } else {
-            let mut runs = Vec::new();
-            let mut block_ranges = Vec::new();
-            let mut offset = 0;
-            for segment in input.draft.segments() {
-                let (len, color, background) = match segment {
-                    quickadd::Segment::Text { text, .. } => (text.len(), style.color, None),
-                    quickadd::Segment::Block(block) => {
-                        let (fg, bg) = match block.value {
-                            BlockValue::Project(id) => {
-                                let color = input
-                                    .projects
-                                    .iter()
-                                    .find(|p| p.id == id)
-                                    .map_or(palette.accent, |p| theme::project_color(p.color));
-                                (color, theme::mix(palette.page, color, 0.16))
-                            }
-                            BlockValue::Due(_) => (palette.today, palette.block_due),
-                            BlockValue::Reminder(_) => (palette.tomorrow, palette.block_reminder),
-                        };
-                        (block.text.len(), fg, Some(bg))
-                    }
-                };
-                if let Some(background) = background {
-                    block_ranges.push((offset..offset + len, background));
-                }
-                runs.push(TextRun {
-                    len,
-                    color,
-                    ..base.clone()
-                });
-                offset += len;
-            }
-            if let Some(marked) = &input.marked {
-                // Underline text being composed.
-                runs = split_runs(runs, marked.clone(), |run| {
-                    run.underline = Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.),
-                        wavy: false,
-                    });
-                });
-            }
-            (text.clone(), runs, block_ranges)
-        };
-
-        let line = window
-            .text_system()
-            .shape_line(display.into(), font_size, &runs, None);
-        let cursor = input.cursor();
-        let cursor_x = if text.is_empty() {
-            px(0.)
-        } else {
-            line.x_for_index(cursor)
-        };
-        // Keep the cursor in view.
-        let width = bounds.size.width;
-        let mut scroll = input.scroll_x;
-        if cursor_x - scroll > width - px(4.) {
-            scroll = cursor_x - width + px(4.);
-        } else if cursor_x < scroll {
-            scroll = cursor_x;
-        }
-        scroll = scroll.max(px(0.));
-        let x = |index: usize| bounds.left() + line.x_for_index(index) - scroll;
-
-        let blocks = block_ranges
-            .into_iter()
-            .map(|(range, color)| {
-                let corners = Bounds::from_corners(
-                    point(x(range.start) - px(2.), bounds.top() + px(1.)),
-                    point(x(range.end) + px(2.), bounds.bottom() - px(1.)),
-                );
-                fill(corners, color).corner_radii(px(4.))
+        let blocks = spans
+            .blocks
+            .iter()
+            .flat_map(|(range, color)| {
+                range_rects(&line, range.clone(), line_height)
+                    .into_iter()
+                    .map(move |rect| {
+                        let rect = Bounds::from_corners(
+                            origin + rect.origin + point(px(-2.), px(1.)),
+                            origin + rect.bottom_right() + point(px(2.), px(-1.)),
+                        );
+                        fill(rect, *color).corner_radii(px(4.))
+                    })
             })
             .collect();
         let (selection, cursor) = if input.selection.is_empty() {
+            let at = if input.draft.is_empty() {
+                Point::default()
+            } else {
+                line.position_for_index(input.cursor(), line_height)
+                    .unwrap_or_default()
+            };
             let caret = Bounds::new(
-                point(bounds.left() + cursor_x - scroll, bounds.top() + px(2.)),
-                size(px(1.5), bounds.size.height - px(4.)),
+                origin + at + point(px(0.), px(2.)),
+                size(px(1.5), line_height - px(4.)),
             );
-            (None, Some(fill(caret, palette.accent)))
+            (Vec::new(), Some(fill(caret, palette.accent)))
         } else {
-            let selected = Bounds::from_corners(
-                point(x(input.selection.start), bounds.top()),
-                point(x(input.selection.end), bounds.bottom()),
-            );
-            (Some(fill(selected, palette.accent.opacity(0.22))), None)
+            let selected = range_rects(&line, input.selection.clone(), line_height)
+                .into_iter()
+                .map(|rect| {
+                    fill(
+                        Bounds::new(origin + rect.origin, rect.size),
+                        palette.accent.opacity(0.22),
+                    )
+                })
+                .collect();
+            (selected, None)
         };
-        self.input.update(cx, |input, _| input.scroll_x = scroll);
         Prepaint {
             line: Some(line),
             cursor,
@@ -1003,36 +1102,32 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus = self.input.read(cx).focus.clone();
-        let scroll = self.input.read(cx).scroll_x;
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for block in prepaint.blocks.drain(..) {
-                window.paint_quad(block);
-            }
-            if let Some(selection) = prepaint.selection.take() {
-                window.paint_quad(selection);
-            }
-            if let Some(line) = prepaint.line.as_ref() {
-                let origin = point(bounds.origin.x - scroll, bounds.origin.y);
-                let _ = line.paint(
-                    origin,
-                    window.line_height(),
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-            }
-            if focus.is_focused(window)
-                && let Some(cursor) = prepaint.cursor.take()
-            {
-                window.paint_quad(cursor);
-            }
-        });
+        for block in prepaint.blocks.drain(..) {
+            window.paint_quad(block);
+        }
+        for selection in prepaint.selection.drain(..) {
+            window.paint_quad(selection);
+        }
+        if let Some(line) = prepaint.line.as_ref() {
+            let _ = line.paint(
+                bounds.origin,
+                window.line_height(),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+        if focus.is_focused(window)
+            && let Some(cursor) = prepaint.cursor.take()
+        {
+            window.paint_quad(cursor);
+        }
         let line = prepaint.line.take();
         self.input.update(cx, |input, _| {
             input.last_layout = line;
