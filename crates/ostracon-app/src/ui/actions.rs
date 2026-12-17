@@ -106,7 +106,6 @@ pub fn bind_keys(cx: &mut App) {
         ),
     ];
     cx.bind_keys(bindings);
-    crate::ui::quick_add::bind_keys(cx);
 }
 
 /// A key binding for the running OS. `secondary` is Cmd on macOS and Ctrl elsewhere; `KeyBinding::new` can't
