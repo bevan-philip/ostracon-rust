@@ -10,8 +10,9 @@ use gpui_kit::*;
 use ostracon_core::Project;
 
 use super::actions::shortcut;
+use super::list::DraggedTasks;
 use super::theme::{self, SIDEBAR_WIDTH};
-use super::workspace::{DraggedTasks, Panel, Workspace};
+use super::workspace::{Panel, Workspace};
 use crate::state::View;
 
 impl Workspace {

@@ -17,9 +17,88 @@ use ostracon_core::{Project, TaskId};
 use super::actions::{Complete, Delete, Edit, NewSubtask, OpenOverview, shortcut};
 use super::motion::{self, GLIDE, HOLD, task_key};
 use super::theme::{self, CHECKBOX, INDENT, META_TEXT, Palette, TASK_TEXT};
-use super::workspace::{DraggedTasks, DropHover, Ghost, Landing, Workspace};
+use super::workspace::{DropHover, Ghost, Landing, Workspace};
 use crate::format;
 use crate::state::{AppState, DropTarget, ListItem, View};
+
+/// Tasks being dragged within the list or onto a project in the sidebar.
+#[derive(Clone)]
+pub struct DraggedTasks {
+    pub ids: Vec<TaskId>,
+    /// The task's name, or how many there are.
+    pub label: SharedString,
+    /// The task's row, when it is one, for its details; and in Today its project, as the row shows it.
+    pub row: Option<TaskRow>,
+    pub project: Option<Project>,
+    pub show_completed: bool,
+    /// The row it was picked up from: how big it was, and how far in its checkbox sat.
+    pub size: Option<Size<Pixels>>,
+    pub inset: Pixels,
+}
+
+/// How far the dragged card reaches left of its checkbox.
+const CARD_PADDING: f32 = 12.;
+
+impl Render for DraggedTasks {
+    /// A card over the row it was picked up from, as in Todoist: its checkbox, name and details where they
+    /// were, so it lifts out of the list and follows the pointer.
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let meta = self.row.as_ref().map_or_else(Vec::new, |row| {
+            let now = ZonedDateTime::now();
+            row_meta(
+                row,
+                self.project.as_ref(),
+                self.show_completed,
+                &now,
+                &palette,
+            )
+        });
+        let card = div()
+            .flex()
+            .gap(px(10.))
+            .px(px(CARD_PADDING))
+            .py(px(9.))
+            .rounded_md()
+            .bg(palette.card)
+            .border_1()
+            .border_color(palette.card_border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex_none()
+                    .mt(px(3.))
+                    .size(px(CHECKBOX))
+                    .rounded_full()
+                    .border(px(1.5))
+                    .border_color(palette.muted),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(TASK_TEXT))
+                            .line_height(px(24.))
+                            .text_color(palette.text)
+                            .child(self.label.clone()),
+                    )
+                    .when(!meta.is_empty(), |d| d.child(meta_line(&palette, meta))),
+            );
+        div()
+            .pl((self.inset - px(CARD_PADDING)).max(px(0.)))
+            .map(|d| match self.size {
+                Some(size) => d.w(size.width),
+                None => d.max_w(px(480.)),
+            })
+            .child(card)
+    }
+}
 
 /// The list's left edge to the checkbox: room for the chevrons hanging in the margin.
 const GUTTER: f32 = 40.;
