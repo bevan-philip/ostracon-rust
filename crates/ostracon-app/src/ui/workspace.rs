@@ -720,7 +720,7 @@ impl Workspace {
         if cx.reduce_motion() {
             return;
         }
-        let start = Instant::now();
+        let start = cx.background_executor().now();
         let mut left = false;
         for row in self.state.departed(view, before) {
             let Some(bounds) = self.motion.bounds_of(row.id()) else {
@@ -737,7 +737,7 @@ impl Workspace {
             left = true;
         }
         if left {
-            self.motion.hold();
+            self.motion.hold(start);
         }
     }
 

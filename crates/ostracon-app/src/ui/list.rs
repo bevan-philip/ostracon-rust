@@ -2,7 +2,7 @@
 //! chevrons hanging in the left margin, and the composer inline where it belongs. Today's has no outline: its
 //! overdue tasks and today's go under headings, each with its project.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -117,7 +117,7 @@ impl Workspace {
         let today = self.state.view == View::Today;
         self.descriptions.get_mut().start_frame();
         self.motion.show(self.state.view);
-        let instant = Instant::now();
+        let instant = cx.background_executor().now();
         let state = &self.state;
         self.ghosts
             .retain(|g| !g.is_over(instant) && !state.is_in_list(g.row.id()));
