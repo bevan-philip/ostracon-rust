@@ -3,7 +3,7 @@
 use gpui_kit::*;
 use ostracon_app::platform::Notifier;
 use ostracon_app::state::AppState;
-use ostracon_app::ui::actions::{self, *};
+use ostracon_app::ui::actions::*;
 use ostracon_app::ui::workspace::Workspace;
 use ostracon_core::Repository;
 use ostracon_core::paths;
@@ -32,7 +32,7 @@ fn main() {
             gpui_kit::component::Theme::sync_system_appearance(None, cx);
             ostracon_app::ui::theme::install_font(cx);
             cx.set_app_identity(BUNDLE_ID, "Ostracon");
-            actions::bind_keys(cx);
+            ostracon_app::ui::bind_keys(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_menus(vec![
                 Menu {

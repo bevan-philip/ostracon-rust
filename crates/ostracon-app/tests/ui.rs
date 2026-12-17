@@ -6,7 +6,8 @@ use std::rc::Rc;
 use gpui_kit::component::{Root, Theme};
 use gpui_kit::{AppContext as _, Entity, Hsla, TestAppContext, VisualTestContext, rgb};
 use ostracon_app::state::{AppState, Composer, Dialog, View};
-use ostracon_app::ui::{actions, theme, workspace::Workspace};
+use ostracon_app::ui::motion::GLIDE;
+use ostracon_app::ui::{theme, workspace::Workspace};
 use ostracon_core::settings::{Appearance, Scheme};
 use ostracon_core::{Due, NewTask, ProjectColor, Repository};
 
@@ -16,7 +17,7 @@ fn open(
 ) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
-        actions::bind_keys(cx);
+        ostracon_app::ui::bind_keys(cx);
     });
     let repo = Repository::in_memory().unwrap();
     seed(&repo);
@@ -1105,7 +1106,7 @@ fn a_dragged_task_leaves_its_place_for_where_it_would_land(cx: &mut TestAppConte
         }
     });
     // Past the glide to the landing.
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    cx.executor().advance_clock(GLIDE);
     cx.update(|window, cx| window.render_frame(cx));
     let (c, landing, a_now) = cx.update(|window, _| {
         (

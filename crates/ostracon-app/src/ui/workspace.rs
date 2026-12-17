@@ -7,104 +7,22 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ostracon_core::quickadd::Draft;
 use ostracon_core::settings::{Appearance, Scheme};
 use ostracon_core::tree::TaskRow;
-use ostracon_core::{Project, ProjectColor, TaskId};
+use ostracon_core::{ProjectColor, TaskId};
 
 use super::actions::*;
 use super::composer::{ComposerEvent, ComposerSeed, ComposerView};
-use super::list::DescriptionViews;
+use super::description::{
+    DESCRIPTION_LINE, DESCRIPTION_MAX_ROWS, DESCRIPTION_PAD_Y, DescriptionViews,
+};
 use super::motion::Motion;
-use super::overlays::{DESCRIPTION_LINE, DESCRIPTION_MAX_ROWS, DESCRIPTION_PAD_Y};
 use super::pickers::{DatePicker, PickerEvent, ReminderEditor};
 use super::quick_add::{QuickAddEvent, QuickAddInput};
 use crate::platform::{NotificationResponse, Notifier, Permission};
 use crate::state::{AppState, Composer, Dialog, View};
-
-/// Tasks being dragged within the list or onto a project in the sidebar.
-#[derive(Clone)]
-pub struct DraggedTasks {
-    pub ids: Vec<TaskId>,
-    /// The task's name, or how many there are.
-    pub label: SharedString,
-    /// The task's row, when it is one, for its details; and in Today its project, as the row shows it.
-    pub row: Option<TaskRow>,
-    pub project: Option<Project>,
-    pub show_completed: bool,
-    /// The row it was picked up from: how big it was, and how far in its checkbox sat.
-    pub size: Option<Size<Pixels>>,
-    pub inset: Pixels,
-}
-
-/// How far the dragged card reaches left of its checkbox.
-const CARD_PADDING: f32 = 12.;
-
-impl Render for DraggedTasks {
-    /// A card over the row it was picked up from, as in Todoist: its checkbox, name and details where they
-    /// were, so it lifts out of the list and follows the pointer.
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use super::theme::{CHECKBOX, TASK_TEXT};
-        let palette = super::theme::palette(cx);
-        let meta = self.row.as_ref().map_or_else(Vec::new, |row| {
-            let now = jiff::ZonedDateTime::now();
-            super::list::row_meta(
-                row,
-                self.project.as_ref(),
-                self.show_completed,
-                &now,
-                &palette,
-            )
-        });
-        let card = div()
-            .flex()
-            .gap(px(10.))
-            .px(px(CARD_PADDING))
-            .py(px(9.))
-            .rounded_md()
-            .bg(palette.card)
-            .border_1()
-            .border_color(palette.card_border)
-            .shadow_lg()
-            .child(
-                div()
-                    .flex_none()
-                    .mt(px(3.))
-                    .size(px(CHECKBOX))
-                    .rounded_full()
-                    .border(px(1.5))
-                    .border_color(palette.muted),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(TASK_TEXT))
-                            .line_height(px(24.))
-                            .text_color(palette.text)
-                            .child(self.label.clone()),
-                    )
-                    .when(!meta.is_empty(), |d| {
-                        d.child(super::list::meta_line(&palette, meta))
-                    }),
-            );
-        div()
-            .pl((self.inset - px(CARD_PADDING)).max(px(0.)))
-            .map(|d| match self.size {
-                Some(size) => d.w(size.width),
-                None => d.max_w(px(480.)),
-            })
-            .child(card)
-    }
-}
 
 /// Where the pointer is while tasks are dragged over the list: the gap before row `gap`, and how many levels
 /// in it asks for. [`AppState::drop_target`] turns it into where they would land.
@@ -802,7 +720,7 @@ impl Workspace {
         if cx.reduce_motion() {
             return;
         }
-        let start = Instant::now();
+        let start = cx.background_executor().now();
         let mut left = false;
         for row in self.state.departed(view, before) {
             let Some(bounds) = self.motion.bounds_of(row.id()) else {
@@ -819,7 +737,7 @@ impl Workspace {
             left = true;
         }
         if left {
-            self.motion.hold();
+            self.motion.hold(start);
         }
     }
 
@@ -1009,26 +927,15 @@ impl Workspace {
             }
             Panel::None => {}
         }
-        if self.state.dialog != Dialog::None {
-            let discarding = matches!(self.state.dialog, Dialog::ConfirmDiscard(_));
-            self.act(window, cx, AppState::cancel_dialog);
-            // Back to the changes it kept.
-            if discarding
-                && let Some(editor) = self.overview.as_ref().and_then(|o| o.editor.as_ref())
-            {
-                window.focus(&editor.name.focus_handle(cx), cx);
-            } else if discarding && let Some(composer) = &self.composer {
-                composer.update(cx, |c, cx| c.focus(window, cx));
-            }
-        } else if self.state.overview_editing {
-            self.act(window, cx, AppState::cancel_editing_overview);
-        } else if self.state.overview.is_some() {
-            self.act(window, cx, AppState::dismiss_overview);
-        } else if self.state.composer.is_in_list() {
-            // Focus has left the composer, say for a click in the list, so its own Esc can't close it.
-            self.act(window, cx, AppState::close_composer);
-        } else {
-            self.act(window, cx, AppState::clear_selection);
+        // The composer in the list closes here only once focus has left it, say for a click in the list;
+        // otherwise its own Esc closes it.
+        let discarding = matches!(self.state.dialog, Dialog::ConfirmDiscard(_));
+        self.act(window, cx, AppState::escape);
+        // Back to the changes it kept.
+        if discarding && let Some(editor) = self.overview.as_ref().and_then(|o| o.editor.as_ref()) {
+            window.focus(&editor.name.focus_handle(cx), cx);
+        } else if discarding && let Some(composer) = &self.composer {
+            composer.update(cx, |c, cx| c.focus(window, cx));
         }
     }
 

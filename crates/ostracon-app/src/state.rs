@@ -1312,6 +1312,22 @@ impl AppState {
         self.dialog = Dialog::None;
     }
 
+    /// Esc, once the views have closed their own layers: closes the topmost of a dialog, the overview's editor,
+    /// the overview and the composer in the list, or else clears the selection.
+    pub fn escape(&mut self) {
+        if self.dialog != Dialog::None {
+            self.cancel_dialog();
+        } else if self.overview_editing {
+            self.cancel_editing_overview();
+        } else if self.overview.is_some() {
+            self.dismiss_overview();
+        } else if self.composer.is_in_list() {
+            self.close_composer();
+        } else {
+            self.clear_selection();
+        }
+    }
+
     /// Saves the project editor. Returns whether it saved; an empty name keeps the dialog open.
     pub fn save_project(&mut self, draft: &ProjectDraft) -> bool {
         if draft.name.trim().is_empty() {

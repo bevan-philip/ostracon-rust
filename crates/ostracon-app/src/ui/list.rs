@@ -2,14 +2,11 @@
 //! chevrons hanging in the left margin, and the composer inline where it belongs. Today's has no outline: its
 //! overdue tasks and today's go under headings, each with its project.
 
-use std::collections::HashMap;
-use std::mem;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -20,84 +17,92 @@ use ostracon_core::{Project, TaskId};
 use super::actions::{Complete, Delete, Edit, NewSubtask, OpenOverview, shortcut};
 use super::motion::{self, GLIDE, HOLD, task_key};
 use super::theme::{self, CHECKBOX, INDENT, META_TEXT, Palette, TASK_TEXT};
-use super::workspace::{DraggedTasks, DropHover, Ghost, Landing, Workspace};
+use super::workspace::{DropHover, Ghost, Landing, Workspace};
 use crate::format;
 use crate::state::{AppState, DropTarget, ListItem, View};
+
+/// Tasks being dragged within the list or onto a project in the sidebar.
+#[derive(Clone)]
+pub struct DraggedTasks {
+    pub ids: Vec<TaskId>,
+    /// The task's name, or how many there are.
+    pub label: SharedString,
+    /// The task's row, when it is one, for its details; and in Today its project, as the row shows it.
+    pub row: Option<TaskRow>,
+    pub project: Option<Project>,
+    pub show_completed: bool,
+    /// The row it was picked up from: how big it was, and how far in its checkbox sat.
+    pub size: Option<Size<Pixels>>,
+    pub inset: Pixels,
+}
+
+/// How far the dragged card reaches left of its checkbox.
+const CARD_PADDING: f32 = 12.;
+
+impl Render for DraggedTasks {
+    /// A card over the row it was picked up from, as in Todoist: its checkbox, name and details where they
+    /// were, so it lifts out of the list and follows the pointer.
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::palette(cx);
+        let meta = self.row.as_ref().map_or_else(Vec::new, |row| {
+            let now = ZonedDateTime::now();
+            row_meta(
+                row,
+                self.project.as_ref(),
+                self.show_completed,
+                &now,
+                &palette,
+            )
+        });
+        let card = div()
+            .flex()
+            .gap(px(10.))
+            .px(px(CARD_PADDING))
+            .py(px(9.))
+            .rounded_md()
+            .bg(palette.card)
+            .border_1()
+            .border_color(palette.card_border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex_none()
+                    .mt(px(3.))
+                    .size(px(CHECKBOX))
+                    .rounded_full()
+                    .border(px(1.5))
+                    .border_color(palette.muted),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(TASK_TEXT))
+                            .line_height(px(24.))
+                            .text_color(palette.text)
+                            .child(self.label.clone()),
+                    )
+                    .when(!meta.is_empty(), |d| d.child(meta_line(&palette, meta))),
+            );
+        div()
+            .pl((self.inset - px(CARD_PADDING)).max(px(0.)))
+            .map(|d| match self.size {
+                Some(size) => d.w(size.width),
+                None => d.max_w(px(480.)),
+            })
+            .child(card)
+    }
+}
 
 /// The list's left edge to the checkbox: room for the chevrons hanging in the margin.
 const GUTTER: f32 = 40.;
 const MAX_WIDTH: f32 = 820.;
-
-/// The rows' description views, kept from one frame to the next so each can tell its row whether it cut the
-/// text short. A frame keeps only the views it drew.
-#[derive(Default)]
-pub struct DescriptionViews {
-    previous: HashMap<TaskId, Entity<TextViewState>>,
-    current: HashMap<TaskId, Entity<TextViewState>>,
-}
-
-impl DescriptionViews {
-    pub fn start_frame(&mut self) {
-        self.previous = mem::take(&mut self.current);
-    }
-
-    /// A row's description below its name: the first line, with an ellipsis when more lines follow, rendered as
-    /// Markdown and cut to one row, which ends in an ellipsis when it is too long for it. The view says whether
-    /// it cut the last frame short; the ellipsis is `{ellipsis}-{id}` to tests. It isn't selectable, so a click
-    /// or drag on it reaches the row; a link still opens.
-    pub fn preview(
-        &mut self,
-        id: TaskId,
-        description: &str,
-        ellipsis: &'static str,
-        palette: &Palette,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        let mut lines = description.lines();
-        let first = lines.next().filter(|d| !d.is_empty())?;
-        let text = if lines.any(|l| !l.trim().is_empty()) {
-            format!("{first} …")
-        } else {
-            first.to_owned()
-        };
-        let view = self.view(id, &text, cx);
-        let clamped = view.read(cx).is_clamped();
-        Some(
-            div()
-                .flex()
-                .text_size(px(META_TEXT))
-                .text_color(palette.muted)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(TextView::new(&view).selectable(false).max_lines(1)),
-                )
-                .when(clamped, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .debug_selector(move || format!("{ellipsis}-{}", id.0))
-                            .child("…"),
-                    )
-                })
-                .into_any_element(),
-        )
-    }
-
-    fn view(&mut self, id: TaskId, text: &str, cx: &mut App) -> Entity<TextViewState> {
-        let view = match self.previous.remove(&id) {
-            Some(view) => {
-                view.update(cx, |v, cx| v.set_text(text, cx));
-                view
-            }
-            None => cx.new(|cx| TextViewState::markdown(text, cx)),
-        };
-        self.current.insert(id, view.clone());
-        view
-    }
-}
 
 impl Workspace {
     pub fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -112,7 +117,7 @@ impl Workspace {
         let today = self.state.view == View::Today;
         self.descriptions.get_mut().start_frame();
         self.motion.show(self.state.view);
-        let instant = Instant::now();
+        let instant = cx.background_executor().now();
         let state = &self.state;
         self.ghosts
             .retain(|g| !g.is_over(instant) && !state.is_in_list(g.row.id()));

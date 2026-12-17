@@ -220,6 +220,38 @@ fn dismissing_the_overview_clears_the_selection() {
 }
 
 #[test]
+fn escape_closes_the_topmost_layer_first() {
+    let mut state = state();
+    let ids = add_outline(&mut state, "A\nB");
+    state.select_only(ids[0]);
+    state.start_adding();
+    state.request_discard_to_open(ids[1]);
+    assert_eq!(state.dialog, Dialog::ConfirmDiscard(Some(ids[1])));
+    state.escape();
+    assert_eq!(state.dialog, Dialog::None);
+    assert!(state.composer.is_in_list(), "the composer is still open");
+    state.escape();
+    assert_eq!(state.composer, Composer::Closed);
+    assert_eq!(
+        state.selection.anchor(),
+        Some(ids[0]),
+        "the selection is kept"
+    );
+
+    state.open_overview(ids[0]);
+    state.start_editing_overview();
+    state.escape();
+    assert!(!state.overview_editing);
+    assert_eq!(state.overview, Some(ids[0]), "the overview is still open");
+    state.escape();
+    assert_eq!(state.overview, None);
+
+    state.select_only(ids[1]);
+    state.escape();
+    assert_eq!(state.selection, Selection::Empty);
+}
+
+#[test]
 fn keyboard_selection() {
     let mut state = state();
     let ids = add_outline(&mut state, "A\nB\nC\nD");

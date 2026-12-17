@@ -80,8 +80,8 @@ impl Glide {
 impl Motion {
     /// Holds glides that start within `HOLD` until it is over, so the rows below a completed one wait while it
     /// shows its tick.
-    pub fn hold(&self) {
-        self.0.borrow_mut().hold_until = Some(Instant::now() + HOLD);
+    pub fn hold(&self, now: Instant) {
+        self.0.borrow_mut().hold_until = Some(now + HOLD);
     }
 
     /// Forgets where rows were when the list switches to another view, whose rows have no old places.
@@ -267,11 +267,12 @@ impl Element for Slide {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let offset =
-            self.motion
-                .0
-                .borrow_mut()
-                .place(&self.key, bounds, Instant::now(), cx.reduce_motion());
+        let offset = self.motion.0.borrow_mut().place(
+            &self.key,
+            bounds,
+            cx.background_executor().now(),
+            cx.reduce_motion(),
+        );
         if !offset.is_zero() {
             window.request_animation_frame();
         }
