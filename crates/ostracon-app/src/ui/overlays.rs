@@ -14,6 +14,7 @@ use ostracon_core::settings::{Appearance, Scheme};
 use ostracon_core::{ProjectColor, TaskId};
 
 use super::actions::{Confirm, Escape, NewSubtask};
+use super::description::{DESCRIPTION_LINE, DESCRIPTION_MAX_ROWS, DESCRIPTION_PAD_Y};
 use super::quick_add::QuickAddInput;
 use super::theme::{self, Palette, TASK_TEXT};
 use super::workspace::{OverviewPicker, Panel, Workspace};
@@ -26,12 +27,6 @@ const MODAL_TOP: f32 = 72.;
 const OVERVIEW_CHECK_GAP: f32 = 6.;
 /// The overview's name input's own left padding, so its text lines up with what's below.
 const OVERVIEW_INPUT_PAD: f32 = 8.;
-/// The overview's description's line height and its padding above and below, outside the editor as inside, so
-/// it doesn't shift when editing starts.
-pub const DESCRIPTION_LINE: f32 = 20.;
-pub const DESCRIPTION_PAD_Y: f32 = 2.;
-/// The most rows the overview editor's description grows to before it scrolls.
-pub const DESCRIPTION_MAX_ROWS: usize = 12;
 /// Above and below the name and description inside the overview's editor.
 const OVERVIEW_EDITOR_PAD_Y: f32 = 6.;
 

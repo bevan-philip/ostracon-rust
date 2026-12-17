@@ -16,9 +16,10 @@ use ostracon_core::{Project, ProjectColor, TaskId};
 
 use super::actions::*;
 use super::composer::{ComposerEvent, ComposerSeed, ComposerView};
-use super::list::DescriptionViews;
+use super::description::{
+    DESCRIPTION_LINE, DESCRIPTION_MAX_ROWS, DESCRIPTION_PAD_Y, DescriptionViews,
+};
 use super::motion::Motion;
-use super::overlays::{DESCRIPTION_LINE, DESCRIPTION_MAX_ROWS, DESCRIPTION_PAD_Y};
 use super::pickers::{DatePicker, PickerEvent, ReminderEditor};
 use super::quick_add::{QuickAddEvent, QuickAddInput};
 use crate::platform::{NotificationResponse, Notifier, Permission};

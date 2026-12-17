@@ -12,7 +12,7 @@ use jiff::ZonedDateTime;
 use ostracon_core::quickadd::{BlockValue, Draft, QuickAddResult};
 use ostracon_core::{Due, Project, ProjectId, Reminder};
 
-use super::overlays::DESCRIPTION_MAX_ROWS;
+use super::description::DESCRIPTION_MAX_ROWS;
 use super::pickers::{DatePicker, PickerEvent, ReminderEditor};
 use super::quick_add::{QuickAddEvent, QuickAddInput};
 use super::theme;
