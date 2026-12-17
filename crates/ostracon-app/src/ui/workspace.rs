@@ -927,26 +927,15 @@ impl Workspace {
             }
             Panel::None => {}
         }
-        if self.state.dialog != Dialog::None {
-            let discarding = matches!(self.state.dialog, Dialog::ConfirmDiscard(_));
-            self.act(window, cx, AppState::cancel_dialog);
-            // Back to the changes it kept.
-            if discarding
-                && let Some(editor) = self.overview.as_ref().and_then(|o| o.editor.as_ref())
-            {
-                window.focus(&editor.name.focus_handle(cx), cx);
-            } else if discarding && let Some(composer) = &self.composer {
-                composer.update(cx, |c, cx| c.focus(window, cx));
-            }
-        } else if self.state.overview_editing {
-            self.act(window, cx, AppState::cancel_editing_overview);
-        } else if self.state.overview.is_some() {
-            self.act(window, cx, AppState::dismiss_overview);
-        } else if self.state.composer.is_in_list() {
-            // Focus has left the composer, say for a click in the list, so its own Esc can't close it.
-            self.act(window, cx, AppState::close_composer);
-        } else {
-            self.act(window, cx, AppState::clear_selection);
+        // The composer in the list closes here only once focus has left it, say for a click in the list;
+        // otherwise its own Esc closes it.
+        let discarding = matches!(self.state.dialog, Dialog::ConfirmDiscard(_));
+        self.act(window, cx, AppState::escape);
+        // Back to the changes it kept.
+        if discarding && let Some(editor) = self.overview.as_ref().and_then(|o| o.editor.as_ref()) {
+            window.focus(&editor.name.focus_handle(cx), cx);
+        } else if discarding && let Some(composer) = &self.composer {
+            composer.update(cx, |c, cx| c.focus(window, cx));
         }
     }
 
